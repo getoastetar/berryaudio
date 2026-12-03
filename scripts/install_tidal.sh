@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TCNG_REPO="${TCNG_REPO:-https://github.com/getoastetar/tidal-connect-ng.git}"
+TCNG_BRANCH="${TCNG_BRANCH:-feat/berryaudio-alsa-spkcon}"
+BERRYAUDIO_REPO="${BERRYAUDIO_REPO:-https://github.com/getoastetar/berryaudio.git}"
+BERRYAUDIO_BRANCH="${BERRYAUDIO_BRANCH:-feat/tidal-connect-ng}"
+BERRYAUDIO_DIR="${BERRYAUDIO_DIR:-/home/pi/berryaudio}"
+BERRYAUDIO_USER="${BERRYAUDIO_USER:-pi}"
+
+log() {
+  echo "[berryaudio-tidal-install] $*"
+}
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "Please run as root (sudo $0)" >&2
+  exit 1
+fi
+
+log "Waiting for network connectivity..."
+for _ in $(seq 1 60); do
+  if getent hosts github.com >/dev/null 2>&1; then
+    break
+  fi
+  sleep 2
+done
+
+if ! getent hosts github.com >/dev/null 2>&1; then
+  echo "ERROR: Network/DNS unavailable (cannot resolve github.com)." >&2
+  exit 1
+fi
+
+log "Installing system build dependencies..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends \
+  git cmake g++ pkg-config ca-certificates \
+  libssl-dev libcurl4-openssl-dev libflac++-dev \
+  libavformat-dev libavcodec-dev libavutil-dev libswresample-dev \
+  libavahi-compat-libdnssd-dev libasound2-dev libpulse-dev \
+  python3-venv python3-pip avahi-daemon
+
+log "Cloning and building tidal-connect-ng ($TCNG_BRANCH)..."
+if [[ -d /opt/tidal-connect-ng-src/.git ]]; then
+  git -C /opt/tidal-connect-ng-src fetch origin "$TCNG_BRANCH"
+  git -C /opt/tidal-connect-ng-src checkout -B "$TCNG_BRANCH" "origin/$TCNG_BRANCH"
+else
+  rm -rf /opt/tidal-connect-ng-src
+  git clone --branch "$TCNG_BRANCH" --depth 1 "$TCNG_REPO" /opt/tidal-connect-ng-src
+fi
+
+cmake -S /opt/tidal-connect-ng-src -B /opt/tidal-connect-ng-src/build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DTCNG_BUILD_TESTS=OFF
+cmake --build /opt/tidal-connect-ng-src/build -j"$(nproc)"
+install -m 755 /opt/tidal-connect-ng-src/build/src/tidal-connect-ng /usr/local/bin/tidal-connect-ng
+
+log "Setting up python-tidal for Hi-Res (24-bit/192 kHz)..."
+if [[ -d /opt/python-tidal/.git ]]; then
+  git -C /opt/python-tidal pull --ff-only || true
+else
+  rm -rf /opt/python-tidal
+  git clone --depth 1 https://github.com/tamland/python-tidal.git /opt/python-tidal
+fi
+
+if [[ ! -x /opt/tidal-venv/bin/python ]]; then
+  python3 -m venv /opt/tidal-venv
+fi
+/opt/tidal-venv/bin/pip install --upgrade pip
+/opt/tidal-venv/bin/pip install -e /opt/python-tidal
+
+install -d -o "$BERRYAUDIO_USER" -g "$BERRYAUDIO_USER" -m 700 /usr/local/etc/tidal-connect-ng
+
+log "Updating Berryaudio ($BERRYAUDIO_DIR -> $BERRYAUDIO_BRANCH)..."
+if [[ -d "$BERRYAUDIO_DIR/.git" ]]; then
+  git -C "$BERRYAUDIO_DIR" remote remove tcng-fork 2>/dev/null || true
+  git -C "$BERRYAUDIO_DIR" remote add tcng-fork "$BERRYAUDIO_REPO"
+  git -C "$BERRYAUDIO_DIR" fetch tcng-fork "$BERRYAUDIO_BRANCH"
+  git -C "$BERRYAUDIO_DIR" checkout -B "$BERRYAUDIO_BRANCH" "tcng-fork/$BERRYAUDIO_BRANCH"
+else
+  git clone --branch "$BERRYAUDIO_BRANCH" "$BERRYAUDIO_REPO" "$BERRYAUDIO_DIR"
+fi
+
+python3 "$BERRYAUDIO_DIR/scripts/patch_web_tidal.py" || true
+chown -R "$BERRYAUDIO_USER:$BERRYAUDIO_USER" "$BERRYAUDIO_DIR" /usr/local/etc/tidal-connect-ng
+
+for svc in berryaudio.service berryaudio-backend.service; do
+  if systemctl list-unit-files "$svc" >/dev/null 2>&1 && systemctl is-enabled "$svc" >/dev/null 2>&1; then
+    log "Restarting $svc..."
+    systemctl restart "$svc" || true
+  fi
+done
+
+log "Installation complete. Open http://$(hostname).local:8080/tidal to upload device.pem, set clientid, and run PKCE login."
