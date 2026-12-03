@@ -45,6 +45,7 @@ coverage/
 /web/www/images/storage/*
 /web/www/images/nowplaying/*
 /web/www/images/shairportsync/*
+/web/www/assets/*.orig
 
 !/web/www/images/album/.gitkeep
 !/web/www/images/artist/.gitkeep

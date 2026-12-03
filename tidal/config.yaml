@@ -1,0 +1,9 @@
+binary_path: /usr/local/bin/tidal-connect-ng
+certificate_path: /usr/local/etc/tidal-connect-ng/device.pem
+client_id: ""
+socket_path: /tmp/tcng-spkcon.sock
+python_tidal_path: /opt/python-tidal
+python_tidal_session: /usr/local/etc/tidal-connect-ng/tidal-session.json
+python_bin: /opt/tidal-venv/bin/python
+friendly_name: ""
+model_name: Berryaudio

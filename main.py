@@ -41,6 +41,7 @@ async def async_main(verbose=False):
         "source",
         "spotify",
         "shairportsync",
+        "tidal",
         "bluetooth",
         "local",
         "search",

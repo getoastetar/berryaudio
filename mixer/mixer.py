@@ -69,16 +69,30 @@ class MixerExtension(Actor):
     async def on_stop(self):
         logger.info("Stopped")
 
+    def on_has_hardware_mixer(self) -> bool:
+        """Return True when an ALSA hardware mixer control is attached."""
+        return self._mixer is not None
+
+    async def _active_tidal_source(self) -> bool:
+        try:
+            source = await self._core.request("source.get")
+            return getattr(source, "uri", None) == "tidal"
+        except Exception:
+            return False
+
     async def on_set_mute(self, mute: bool = False) -> bool:
         """Set or toggles mixer mute state"""
         if self._mixer is None:
-            self._muted = await self._core.request("dsp.set_mute", mute=mute)
+            if await self._active_tidal_source():
+                self._muted = await self._core.request("tidal.set_mute", mute=mute)
+            else:
+                self._muted = await self._core.request("dsp.set_mute", mute=mute)
         else:
             self._mixer.setmute(int(mute))
             self._muted = await self.on_get_mute()
 
         self._core.send(
-            target=["web", "display", "bluetooth", "infrared", "gpio"],
+            target=["web", "display", "bluetooth", "infrared", "gpio", "tidal"],
             event="mixer_mute",
             mute=self._muted,
         )
@@ -88,6 +102,8 @@ class MixerExtension(Actor):
     async def on_get_mute(self) -> Optional[bool]:
         """Get mixer mute state"""
         if self._mixer is None:
+            if await self._active_tidal_source():
+                return self._muted
             self._muted = await self._core.request("dsp.get_mute")
         else:
             channels_muted = self._mixer.getmute()
@@ -103,13 +119,16 @@ class MixerExtension(Actor):
         mute = not self._muted
 
         if self._mixer is None:
-            self._muted = await self._core.request("dsp.set_mute", mute=mute)
+            if await self._active_tidal_source():
+                self._muted = await self._core.request("tidal.set_mute", mute=mute)
+            else:
+                self._muted = await self._core.request("dsp.set_mute", mute=mute)
         else:
             self._mixer.setmute(int(mute))
             self._muted = await self.on_get_mute()
 
         self._core.send(
-            target=["web", "display", "bluetooth", "infrared", "gpio"],
+            target=["web", "display", "bluetooth", "infrared", "gpio", "tidal"],
             event="mixer_mute",
             mute=self._muted,
         )
@@ -119,6 +138,9 @@ class MixerExtension(Actor):
     async def on_get_volume(self) -> Optional[int]:
         """Get mixer volume"""
         if self._mixer is None:
+            if await self._active_tidal_source():
+                self._volume = await self._core.request("tidal.get_volume")
+                return self._volume
             volume_db = await self._core.request("dsp.get_volume")
             self._volume = await self._core.request(
                 "dsp.db_to_volume", volume_db=volume_db
@@ -137,6 +159,9 @@ class MixerExtension(Actor):
         async def set_volume(volume: int):
             self._volume = volume
             if self._mixer is None:
+                if await self._active_tidal_source():
+                    await self._core.request("tidal.set_volume", volume=volume)
+                    return
                 volume_to_db = await self._core.request(
                     "dsp.volume_to_db", volume=volume
                 )
@@ -148,7 +173,7 @@ class MixerExtension(Actor):
         async def delayed_volume_event(volume: int):
             await asyncio.sleep(0.5)
             self._core.send(
-                target=["web", "display", "bluetooth", "infrared", "gpio"],
+                target=["web", "display", "bluetooth", "infrared", "gpio", "tidal"],
                 event="volume_changed",
                 volume=self._volume,
             )

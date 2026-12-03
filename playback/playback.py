@@ -399,6 +399,14 @@ class PlaybackExtension(Actor):
         logger.info(
             f"Now Playing: {track.name or 'Unknown Title'} : {track.audio_codec} | {track.bitrate}bps | {track.sample_rate}Hz | {track.bit_depth}")
 
+    async def _active_external_control(self, control: str) -> str | None:
+        source = await self._core.request("source.get")
+        uri = getattr(source, "uri", None)
+        controls = getattr(source, "controls", None) or []
+        if uri and control in controls and self._core.is_callable(f"{uri}.{control}"):
+            return uri
+        return None
+
     async def on_play(self, uri: str | None = None, tlid: int | None = 0) -> bool:
         if uri:
             self._ext = None
@@ -437,6 +445,9 @@ class PlaybackExtension(Actor):
             self._pipeline.set_state(Gst.State.PAUSED)
             self._state = PlaybackState.PAUSED
         else:
+            if ext := await self._active_external_control("play"):
+                return bool(await self._core.request(f"{ext}.play"))
+
             if self._state == PlaybackState.STOPPED:
                 await self.on_play(self._tl_track.track.uri, self._tl_track.tlid)
 
@@ -444,11 +455,13 @@ class PlaybackExtension(Actor):
                 return self._resume()
 
             if self._state == PlaybackState.PLAYING:
-                return self.on_pause()
+                return await self.on_pause()
 
         return True
 
-    def on_seek(self, time_position: int):
+    async def on_seek(self, time_position: int):
+        if ext := await self._active_external_control("seek"):
+            return bool(await self._core.request(f"{ext}.seek", time_position=time_position))
         if time_position < 1:
             time_position = 1
         if time_position:
@@ -474,6 +487,8 @@ class PlaybackExtension(Actor):
                 return False
 
     async def on_next(self) -> bool:
+        if ext := await self._active_external_control("next"):
+            return bool(await self._core.request(f"{ext}.next"))
         next_tl_track = await self._core.request("tracklist.next_track")
         if next_tl_track is not None:
             await self.on_play(next_tl_track.track.uri, next_tl_track.tlid)
@@ -482,6 +497,8 @@ class PlaybackExtension(Actor):
         return True
 
     async def on_previous(self) -> bool:
+        if ext := await self._active_external_control("previous"):
+            return bool(await self._core.request(f"{ext}.previous"))
         previous_tl_track = await self._core.request("tracklist.previous_track")
         if previous_tl_track is not None:
             await self.on_play(previous_tl_track.track.uri, previous_tl_track.tlid)
@@ -512,7 +529,9 @@ class PlaybackExtension(Actor):
         )
         return True
 
-    def on_pause(self) -> PlaybackState:
+    async def on_pause(self) -> PlaybackState:
+        if ext := await self._active_external_control("pause"):
+            return bool(await self._core.request(f"{ext}.pause"))
         if self._state != PlaybackState.PLAYING:
             return False
 
