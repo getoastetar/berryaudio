@@ -275,6 +275,9 @@ class DspExtension(SourceActor):
         self._write_config(config)
 
         try:
+            if self._is_camilladsp_inactive():
+                await self.on_service("start")
+                await asyncio.sleep(0.3)
             self._client_connect()
 
             if self._client is None:
