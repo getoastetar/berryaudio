@@ -72,23 +72,29 @@ fi
 install -d -o "$BERRYAUDIO_USER" -g "$BERRYAUDIO_USER" -m 700 /usr/local/etc/tidal-connect-ng
 
 log "Updating Berryaudio ($BERRYAUDIO_DIR -> $BERRYAUDIO_BRANCH)..."
-if [[ -d "$BERRYAUDIO_DIR/.git" ]]; then
-  git -C "$BERRYAUDIO_DIR" remote remove tcng-fork 2>/dev/null || true
-  git -C "$BERRYAUDIO_DIR" remote add tcng-fork "$BERRYAUDIO_REPO"
-  git -C "$BERRYAUDIO_DIR" fetch tcng-fork "$BERRYAUDIO_BRANCH"
-  git -C "$BERRYAUDIO_DIR" checkout -B "$BERRYAUDIO_BRANCH" "tcng-fork/$BERRYAUDIO_BRANCH"
-else
-  git clone --branch "$BERRYAUDIO_BRANCH" "$BERRYAUDIO_REPO" "$BERRYAUDIO_DIR"
+if [[ ! -d "$BERRYAUDIO_DIR/.git" ]]; then
+  mkdir -p "$BERRYAUDIO_DIR"
+  git -C "$BERRYAUDIO_DIR" init
 fi
+
+git -C "$BERRYAUDIO_DIR" remote remove tcng-fork 2>/dev/null || true
+git -C "$BERRYAUDIO_DIR" remote add tcng-fork "$BERRYAUDIO_REPO"
+git -C "$BERRYAUDIO_DIR" fetch tcng-fork "$BERRYAUDIO_BRANCH"
+git -C "$BERRYAUDIO_DIR" checkout -f -B "$BERRYAUDIO_BRANCH" "tcng-fork/$BERRYAUDIO_BRANCH"
 
 python3 "$BERRYAUDIO_DIR/scripts/patch_web_tidal.py" || true
 chown -R "$BERRYAUDIO_USER:$BERRYAUDIO_USER" "$BERRYAUDIO_DIR" /usr/local/etc/tidal-connect-ng
 
-for svc in berryaudio.service berryaudio-backend.service; do
-  if systemctl list-unit-files "$svc" >/dev/null 2>&1 && systemctl is-enabled "$svc" >/dev/null 2>&1; then
-    log "Restarting $svc..."
-    systemctl restart "$svc" || true
-  fi
-done
+restarted=0
+while IFS= read -r unit; do
+  [[ -z "$unit" ]] && continue
+  log "Restarting $unit..."
+  systemctl restart "$unit" && restarted=1 || true
+done < <(systemctl list-unit-files --type=service --no-legend | awk '{print $1}' | grep -i 'berryaudio' || true)
+
+if [[ "$restarted" -eq 0 ]]; then
+  log "No berryaudio systemd unit found by name; restarting berryaudio process if running..."
+  pkill -f "$BERRYAUDIO_DIR/main.py" || true
+fi
 
 log "Installation complete. Open http://$(hostname).local:8080/tidal to upload device.pem, set clientid, and run PKCE login."
