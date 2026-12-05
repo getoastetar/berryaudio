@@ -60,7 +60,16 @@ fi
 cmake -S /opt/tidal-connect-ng-src -B /opt/tidal-connect-ng-src/build \
   -DCMAKE_BUILD_TYPE=Release \
   -DTCNG_BUILD_TESTS=OFF
-cmake --build /opt/tidal-connect-ng-src/build -j"$(nproc)"
+MEM_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || echo 1048576)
+if [[ "$MEM_KB" -lt 1600000 ]]; then
+  BUILD_JOBS=1
+elif [[ "$MEM_KB" -lt 3200000 ]]; then
+  BUILD_JOBS=2
+else
+  BUILD_JOBS="$(nproc)"
+fi
+log "Building tidal-connect-ng with -j$BUILD_JOBS (MemTotal=${MEM_KB}kB)..."
+cmake --build /opt/tidal-connect-ng-src/build -j"$BUILD_JOBS"
 install -m 755 /opt/tidal-connect-ng-src/build/src/tidal-connect-ng /usr/local/bin/tidal-connect-ng
 
 log "Setting up python-tidal for Hi-Res (24-bit/192 kHz)..."
@@ -85,10 +94,20 @@ if [[ ! -d "$BERRYAUDIO_DIR/.git" ]]; then
   git -C "$BERRYAUDIO_DIR" init
 fi
 
+CAMILLA_CFG="$BERRYAUDIO_DIR/dsp/camilladsp/configs/camilladsp.yml"
+CAMILLA_BAK="/tmp/camilladsp.yml.bak.$$"
+if [[ -f "$CAMILLA_CFG" ]]; then
+  cp "$CAMILLA_CFG" "$CAMILLA_BAK"
+fi
+
 git -C "$BERRYAUDIO_DIR" remote remove tcng-fork 2>/dev/null || true
 git -C "$BERRYAUDIO_DIR" remote add tcng-fork "$BERRYAUDIO_REPO"
 git -C "$BERRYAUDIO_DIR" fetch tcng-fork "$BERRYAUDIO_BRANCH"
 git -C "$BERRYAUDIO_DIR" checkout -f -B "$BERRYAUDIO_BRANCH" "tcng-fork/$BERRYAUDIO_BRANCH"
+
+if [[ -f "$CAMILLA_BAK" ]]; then
+  mv "$CAMILLA_BAK" "$CAMILLA_CFG"
+fi
 
 python3 "$BERRYAUDIO_DIR/scripts/patch_web_tidal.py" || true
 if [[ -x /home/pi/env/bin/pip ]]; then
