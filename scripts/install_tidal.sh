@@ -30,9 +30,17 @@ if ! getent hosts github.com >/dev/null 2>&1; then
   exit 1
 fi
 
+log "Waiting briefly for NTP clock sync..."
+for _ in $(seq 1 15); do
+  if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo no)" == "yes" ]]; then
+    break
+  fi
+  sleep 2
+done
+
 log "Installing system build dependencies..."
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
+apt-get -o Acquire::Check-Valid-Until=false update
 apt-get install -y --no-install-recommends \
   git cmake g++ pkg-config ca-certificates \
   libssl-dev libcurl4-openssl-dev libflac++-dev \
@@ -83,6 +91,9 @@ git -C "$BERRYAUDIO_DIR" fetch tcng-fork "$BERRYAUDIO_BRANCH"
 git -C "$BERRYAUDIO_DIR" checkout -f -B "$BERRYAUDIO_BRANCH" "tcng-fork/$BERRYAUDIO_BRANCH"
 
 python3 "$BERRYAUDIO_DIR/scripts/patch_web_tidal.py" || true
+if [[ -x /home/pi/env/bin/pip ]]; then
+  /home/pi/env/bin/pip install --no-deps --no-build-isolation -e "$BERRYAUDIO_DIR" >/dev/null 2>&1 || true
+fi
 chown -R "$BERRYAUDIO_USER:$BERRYAUDIO_USER" "$BERRYAUDIO_DIR" /usr/local/etc/tidal-connect-ng
 
 restarted=0
