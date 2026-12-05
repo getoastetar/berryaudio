@@ -43,6 +43,7 @@ class DspExtension(SourceActor):
         self._sample_rate = self._default_sample_rate
         self._sample_format = self._default_sample_format
         self._client = None
+        self._service_stopped = False
         self._source = Source(
             name="DSP",
             uri=self._name,
@@ -61,6 +62,9 @@ class DspExtension(SourceActor):
                 try:
                     return await func(self, *args, **kwargs)
                 except Exception as e:
+                    if isinstance(e, OSError) and self._is_camilladsp_inactive():
+                        self._client = None
+                        raise
                     logger.error(f"Connection failed ({e}), reconnecting...")
                     self._client_connect()
                     return await func(self, *args, **kwargs)
@@ -73,6 +77,9 @@ class DspExtension(SourceActor):
                 try:
                     return func(self, *args, **kwargs)
                 except Exception as e:
+                    if isinstance(e, OSError) and self._is_camilladsp_inactive():
+                        self._client = None
+                        raise
                     logger.error(f"Connection failed ({e}), reconnecting...")
                     self._client_connect()
                     return func(self, *args, **kwargs)
@@ -101,12 +108,54 @@ class DspExtension(SourceActor):
                 stderr=subprocess.PIPE,
                 text=True,
             )
+            if state == "stop":
+                self._service_stopped = True
+                self._stop_camilladsp()
+            elif state in ("start", "restart"):
+                self._service_stopped = False
             logger.info("Service %s OK", state)
         except subprocess.CalledProcessError as e:
             logger.error("Service %s failed: %s", state, e.stderr)
             raise ValueError(
                 f"Service {state} failed: {e.stderr}"
             ) from e
+
+    def _is_camilladsp_inactive(self) -> bool:
+        """Return True when CamillaDSP service is intentionally stopped or inactive."""
+        if self._service_stopped:
+            return True
+        try:
+            res = subprocess.run(
+                ["/bin/systemctl", "is-active", "--quiet", "camilladsp.service"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return res.returncode != 0
+        except OSError:
+            return False
+
+    def _run_client(self, fn, fallback=None):
+        """Run fn() with a live CamillaClient, or return fallback() when CamillaDSP is stopped."""
+        if self._service_stopped and fallback is not None:
+            return fallback()
+        try:
+            if self._client is None:
+                self._client_connect()
+            return fn()
+        except Exception as e:
+            if isinstance(e, OSError) and fallback is not None and self._is_camilladsp_inactive():
+                self._client = None
+                return fallback()
+            logger.error(f"Connection failed ({e}), reconnecting...")
+            try:
+                self._client_connect()
+                return fn()
+            except OSError:
+                if fallback is not None and self._is_camilladsp_inactive():
+                    self._client = None
+                    return fallback()
+                raise
 
     async def on_start(self):
         await self._system.write_asoundrc(pcm=self._config.get("mixer", {}).get("hw_device"))
@@ -160,14 +209,22 @@ class DspExtension(SourceActor):
         self._client.connect()
         logger.info(f"Connected to CamillaDsp on {HOST} {PORT}")
 
-    @client_connection
     async def on_set_capture_gain(self, gain=None):
         config = self._read_config()
         gain = gain if gain is not None else self._default_gain
         config["filters"]["Gain"]["parameters"]["gain"] = gain
         self._write_config(config)
-        self._client.config.set_active(config)
-        self._client.general.reload()
+        if not self._service_stopped:
+            try:
+                if self._client is None:
+                    self._client_connect()
+                self._client.config.set_active(config)
+                self._client.general.reload()
+            except OSError:
+                if not self._is_camilladsp_inactive():
+                    self._client_connect()
+                    self._client.config.set_active(config)
+                    self._client.general.reload()
         logger.info(f"Capture device gain updated to {gain}")
 
     async def on_get_capture_device(self):
@@ -318,73 +375,96 @@ class DspExtension(SourceActor):
         volume = (curved ** (1 / VOL_CURVE)) * 100
         return max(0, min(100, round(volume)))
 
-    @client_connection
     def on_get_volume(self):
-        volume_db = self._client.volume.main_volume()
-        return volume_db
+        return self._run_client(
+            lambda: self._client.volume.main_volume(),
+            fallback=lambda: 0.0,
+        )
 
-    @client_connection
     def on_set_volume(self, volume_db: float = None):
-        self._client.volume.set_main_volume(float(volume_db))
-        logger.info(f"DSP volume set to: {volume_db} dB")
-        return volume_db
+        def _set():
+            self._client.volume.set_main_volume(float(volume_db))
+            logger.info(f"DSP volume set to: {volume_db} dB")
+            return volume_db
 
-    @client_connection
+        return self._run_client(_set, fallback=lambda: volume_db)
+
     def on_get_mute(self):
-        mute = self._client.volume.main_mute()
-        return mute
+        return self._run_client(
+            lambda: self._client.volume.main_mute(),
+            fallback=lambda: False,
+        )
 
-    @client_connection
     def on_set_mute(self, mute: bool = False):
-        self._client.volume.set_main_mute(mute)
-        logger.info(f"DSP mute set to: {mute}")
-        return mute
+        def _set():
+            self._client.volume.set_main_mute(mute)
+            logger.info(f"DSP mute set to: {mute}")
+            return mute
 
-    @client_connection
+        return self._run_client(_set, fallback=lambda: mute)
+
     def on_toggle_mute(self):
-        new_mute = self._client.volume.toggle_mute(fader=0)
-        logger.info(f"DSP mute set to: {new_mute}")
-        return new_mute
+        def _toggle():
+            new_mute = self._client.volume.toggle_mute(fader=0)
+            logger.info(f"DSP mute set to: {new_mute}")
+            return new_mute
 
-    @client_connection
+        return self._run_client(_toggle, fallback=lambda: False)
+
     def on_signal_levels(self):
         def _build_levels():
-            return {
-                "levels": self._client.levels.levels(),
-                "labels": self._client.levels.labels(),
-            }
-        try:
-            return _build_levels()
-        except IOError:
-            pass
+            try:
+                return {
+                    "levels": self._client.levels.levels(),
+                    "labels": self._client.levels.labels(),
+                }
+            except IOError:
+                return None
 
-    @client_connection
+        return self._run_client(_build_levels, fallback=lambda: None)
+
     def on_status(self):
         def _build_stats():
-            return {
-                "capturerate": self._client.rate.capture(),
-                "rateadjust": self._client.status.rate_adjust(),
-                "bufferlevel": self._client.status.buffer_level(),
-                "clippedsamples": self._client.status.clipped_samples(),
-                "processingload": self._client.status.processing_load(),
-                "resamplerload": self._client.status.resampler_load(),
-            }
-        try:
-            return _build_stats()
-        except IOError:
-            return _build_stats()
+            try:
+                return {
+                    "capturerate": self._client.rate.capture(),
+                    "rateadjust": self._client.status.rate_adjust(),
+                    "bufferlevel": self._client.status.buffer_level(),
+                    "clippedsamples": self._client.status.clipped_samples(),
+                    "processingload": self._client.status.processing_load(),
+                    "resamplerload": self._client.status.resampler_load(),
+                }
+            except IOError:
+                return None
 
-    @client_connection
+        return self._run_client(_build_stats, fallback=lambda: None)
+
     def on_get_config(self):
-        config = self._client.config.active()
-        return config
+        try:
+            return self._run_client(
+                lambda: self._client.config.active(),
+                fallback=self._read_config,
+            )
+        except OSError as exc:
+            logger.warning("CamillaDSP unreachable for get_config (%s), using config file", exc)
+            return self._read_config()
 
-    @client_connection
     def on_set_config(self, config):
-        self._client.config.set_active(config)
-        response = self._write_config(config)
-        self._core.send(
-            event="dsp_state_changed",
-            config=self.on_get_config(),
-        )
-        return response
+        def _set():
+            self._client.config.set_active(config)
+            response = self._write_config(config)
+            self._core.send(
+                event="dsp_state_changed",
+                config=self.on_get_config(),
+            )
+            return response
+
+        def _offline():
+            response = self._write_config(config)
+            self._core.send(
+                event="dsp_state_changed",
+                config=config,
+            )
+            return response
+
+        return self._run_client(_set, fallback=_offline)

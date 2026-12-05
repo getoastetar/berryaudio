@@ -46,6 +46,22 @@ if "alsaaudio" not in sys.modules:
     sys.modules["alsaaudio"] = alsa_mod
 
 try:
+    import camilladsp  # noqa: F401
+except ModuleNotFoundError:
+    cam_mod = types.ModuleType("camilladsp")
+    cam_mod.CamillaClient = MagicMock()
+    cam_mod.ProcessingState = types.SimpleNamespace(RUNNING="Running", PAUSED="Paused")
+    sys.modules["camilladsp"] = cam_mod
+
+try:
+    import yaml  # noqa: F401
+except ModuleNotFoundError:
+    yaml_mod = types.ModuleType("yaml")
+    yaml_mod.safe_load = lambda stream: json.loads(stream.read())
+    yaml_mod.dump = lambda data, stream, **kw: stream.write(json.dumps(data))
+    sys.modules["yaml"] = yaml_mod
+
+try:
     import pydantic  # noqa: F401
 except ModuleNotFoundError:
     pyd_mod = types.ModuleType("pydantic")
@@ -112,6 +128,7 @@ except ModuleNotFoundError:
 
 from core.models import Source  # noqa: E402
 from core.types import PlaybackState  # noqa: E402
+from dsp.dsp import DspExtension  # noqa: E402
 from mixer.mixer import MixerExtension  # noqa: E402
 from playback.playback import PlaybackExtension  # noqa: E402
 from scripts.patch_web_tidal import MARKER, patch_bundle  # noqa: E402
@@ -489,6 +506,44 @@ class TestPlaybackAndMixerDelegation(unittest.IsolatedAsyncioTestCase):
         hw.setvolume.assert_called_with(0)
         self.assertFalse(await mixer.on_set_mute(False))
         self.assertGreater(hw.setvolume.call_args[0][0], 0)
+
+    async def test_dsp_offline_fallback_on_stopped_and_connection_refused(self):
+        core = FakeCore()
+        db = MagicMock()
+        dsp = DspExtension("dsp", core, db, {"dsp": {}, "mixer": {}})
+        expected_cfg = {"devices": {"samplerate": 44100}, "filters": {}}
+
+        with patch.object(dsp, "_read_config", return_value=expected_cfg), \
+             patch("dsp.dsp.subprocess.run") as subproc_run, \
+             patch("dsp.dsp.CamillaClient") as cam_cls:
+            await dsp.on_service("stop")
+            subproc_run.assert_called_once()
+            cam_cls.assert_not_called()
+
+            # While stopped for bit-perfect bypass, read/poll calls return config/None without connecting
+            self.assertEqual(dsp.on_get_config(), expected_cfg)
+            self.assertIsNone(dsp.on_status())
+            self.assertIsNone(dsp.on_signal_levels())
+            self.assertEqual(dsp.on_get_volume(), 0.0)
+            self.assertFalse(dsp.on_get_mute())
+            cam_cls.assert_not_called()
+
+            # Even if _service_stopped is False and socket refuses connection, get_config falls back
+            dsp._service_stopped = False
+            cam_instance = MagicMock()
+            cam_instance.connect.side_effect = ConnectionRefusedError(111, "Connection refused")
+            cam_cls.return_value = cam_instance
+            subproc_run.return_value = types.SimpleNamespace(returncode=3)
+            self.assertEqual(dsp.on_get_config(), expected_cfg)
+            self.assertIsNone(dsp.on_status())
+
+            # When active again, live CamillaClient config takes precedence
+            live_cfg = {"devices": {"samplerate": 96000}}
+            live_client = MagicMock()
+            live_client.config.active.return_value = live_cfg
+            cam_cls.return_value = live_client
+            await dsp.on_service("start")
+            self.assertEqual(dsp.on_get_config(), live_cfg)
 
 
 class TestAuthAndBundlePatch(unittest.TestCase):
