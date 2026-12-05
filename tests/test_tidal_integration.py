@@ -41,6 +41,7 @@ if "gi" not in sys.modules:
 
 if "alsaaudio" not in sys.modules:
     alsa_mod = types.ModuleType("alsaaudio")
+    alsa_mod.ALSAAudioError = type("ALSAAudioError", (Exception,), {})
     alsa_mod.Mixer = MagicMock()
     sys.modules["alsaaudio"] = alsa_mod
 
@@ -469,6 +470,25 @@ class TestPlaybackAndMixerDelegation(unittest.IsolatedAsyncioTestCase):
         core.handlers["tidal.set_volume"].assert_awaited_once_with(volume=77)
         self.assertTrue(await mixer.on_set_mute(True))
         core.handlers["tidal.set_mute"].assert_awaited_once_with(mute=True)
+
+    async def test_mixer_without_playback_switch_handles_mute_cleanly(self):
+        import alsaaudio
+
+        core = FakeCore()
+        db = MagicMock()
+        config = {"mixer": {"hw_device": "hw:3,0", "volume_default": 80, "volume_device": "DAC"}}
+        mixer = MixerExtension("mixer", core, db, config)
+        hw = MagicMock()
+        hw.getmute.side_effect = alsaaudio.ALSAAudioError("Mixer DAC,0 has no playback switch capabilities (hw:3)")
+        hw.setmute.side_effect = alsaaudio.ALSAAudioError("Mixer DAC,0 has no playback switch capabilities (hw:3)")
+        hw.getvolume.return_value = [80, 80]
+        mixer._mixer = hw
+
+        self.assertFalse(await mixer.on_get_mute())
+        self.assertTrue(await mixer.on_set_mute(True))
+        hw.setvolume.assert_called_with(0)
+        self.assertFalse(await mixer.on_set_mute(False))
+        self.assertGreater(hw.setvolume.call_args[0][0], 0)
 
 
 class TestAuthAndBundlePatch(unittest.TestCase):

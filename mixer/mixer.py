@@ -34,6 +34,7 @@ class MixerExtension(Actor):
         self._volume_device = self._config.get("mixer", {}).get("volume_device")
         self._dtoverlay = self._config.get("mixer", {}).get("dtoverlay")
         self._muted = False
+        self._pre_mute_volume = self._volume or 50
         self._volume_event_task = None
         self._mixer = None
         self._loop = asyncio.get_running_loop()
@@ -80,6 +81,35 @@ class MixerExtension(Actor):
         except Exception:
             return False
 
+    def _apply_hw_mute(self, mute: bool) -> bool:
+        """Apply mute on an ALSA hardware mixer, falling back to volume=0 when pswitch is absent."""
+        try:
+            self._mixer.setmute(int(mute))
+            return self._read_hw_mute()
+        except alsaaudio.ALSAAudioError:
+            if mute:
+                current = self.mixer_volume_to_volume(self._mixer.getvolume()[0])
+                if current > 0:
+                    self._pre_mute_volume = current
+                self._mixer.setvolume(0)
+                return True
+            restore = self._pre_mute_volume if self._pre_mute_volume > 0 else 50
+            self._mixer.setvolume(self.volume_to_mixer_volume(restore))
+            self._volume = restore
+            return False
+
+    def _read_hw_mute(self) -> bool:
+        """Read mute state from ALSA hardware mixer, or fall back to cached mute state."""
+        try:
+            channels_muted = self._mixer.getmute()
+        except alsaaudio.ALSAAudioError:
+            return self._muted
+        if all(channels_muted):
+            return True
+        if not any(channels_muted):
+            return False
+        return self._muted
+
     async def on_set_mute(self, mute: bool = False) -> bool:
         """Set or toggles mixer mute state"""
         if self._mixer is None:
@@ -88,8 +118,7 @@ class MixerExtension(Actor):
             else:
                 self._muted = await self._core.request("dsp.set_mute", mute=mute)
         else:
-            self._mixer.setmute(int(mute))
-            self._muted = await self.on_get_mute()
+            self._muted = self._apply_hw_mute(bool(mute))
 
         self._core.send(
             target=["web", "display", "bluetooth", "infrared", "gpio", "tidal"],
@@ -106,34 +135,12 @@ class MixerExtension(Actor):
                 return self._muted
             self._muted = await self._core.request("dsp.get_mute")
         else:
-            channels_muted = self._mixer.getmute()
-
-            if all(channels_muted):
-                self._muted = True
-            if not any(channels_muted):
-                self._muted = False
+            self._muted = self._read_hw_mute()
 
         return self._muted
 
     async def on_toggle_mute(self) -> bool:
-        mute = not self._muted
-
-        if self._mixer is None:
-            if await self._active_tidal_source():
-                self._muted = await self._core.request("tidal.set_mute", mute=mute)
-            else:
-                self._muted = await self._core.request("dsp.set_mute", mute=mute)
-        else:
-            self._mixer.setmute(int(mute))
-            self._muted = await self.on_get_mute()
-
-        self._core.send(
-            target=["web", "display", "bluetooth", "infrared", "gpio", "tidal"],
-            event="mixer_mute",
-            mute=self._muted,
-        )
-        logger.info(f"Muted: {self._muted}")
-        return self._muted
+        return await self.on_set_mute(not self._muted)
 
     async def on_get_volume(self) -> Optional[int]:
         """Get mixer volume"""
