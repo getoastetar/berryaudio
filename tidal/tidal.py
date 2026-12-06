@@ -508,10 +508,13 @@ class TidalExtension(SourceActor):
                 time_position=self._position_ms,
             )
         elif pstate == "BUFFERING":
+            self._play_state = PlaybackState.BUFFERING
             self._timer_paused = True
+            await self._core.request("playback.set_state", state=PlaybackState.BUFFERING)
             self._core.send(
                 target=["web", "display"],
                 event="playback_buffering",
+                percent=int(pkt.get("percent") or 0),
                 buffering=True,
             )
         elif pstate == "IDLE":

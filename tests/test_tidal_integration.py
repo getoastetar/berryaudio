@@ -348,6 +348,14 @@ class TestTidalExtensionLifecycle(unittest.IsolatedAsyncioTestCase):
 
             # 3. Playback state & seek
             await ext._on_spkcon_packet(
+                {"command": "notifyPlayerStatusChanged", "playerState": "BUFFERING", "progress": 0}
+            )
+            self.assertIn(("playback.set_state", {"state": PlaybackState.BUFFERING}), core.requests)
+            buf_events = [e for e in core.events if e.get("event") == "playback_buffering"]
+            self.assertTrue(buf_events)
+            self.assertEqual(buf_events[-1].get("percent"), 0)
+
+            await ext._on_spkcon_packet(
                 {"command": "notifyPlayerStatusChanged", "playerState": "PLAYING", "progress": 10000}
             )
             self.assertIn(("playback.set_state", {"state": PlaybackState.PLAYING}), core.requests)
