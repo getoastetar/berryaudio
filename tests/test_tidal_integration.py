@@ -367,7 +367,13 @@ class TestTidalExtensionLifecycle(unittest.IsolatedAsyncioTestCase):
                 {"command": "setVolumeMute", "volume": {"level": 0.42, "mute": False}}
             )
             self.assertIn(("mixer.set_volume", {"volume": 42}), core.requests)
-            self.assertIn(("mixer.set_mute", {"mute": False}), core.requests)
+            self.assertNotIn(("mixer.set_mute", {"mute": False}), core.requests)
+
+            # Actual mute state transition still propagates
+            await ext._on_spkcon_packet(
+                {"command": "setVolumeMute", "volume": {"level": 0.42, "mute": True}}
+            )
+            self.assertIn(("mixer.set_mute", {"mute": True}), core.requests)
 
             # 5. Switch away from TIDAL -> revokes resources & restarts CamillaDSP
             await ext.on_stop_service()
@@ -510,6 +516,11 @@ class TestPlaybackAndMixerDelegation(unittest.IsolatedAsyncioTestCase):
         mixer._mixer = hw
 
         self.assertFalse(await mixer.on_get_mute())
+        # Calling unmute when already unmuted must not clobber hardware volume
+        hw.setvolume.reset_mock()
+        self.assertFalse(await mixer.on_set_mute(False))
+        hw.setvolume.assert_not_called()
+
         self.assertTrue(await mixer.on_set_mute(True))
         hw.setvolume.assert_called_with(0)
         self.assertFalse(await mixer.on_set_mute(False))

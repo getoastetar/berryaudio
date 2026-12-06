@@ -88,11 +88,14 @@ class MixerExtension(Actor):
             return self._read_hw_mute()
         except alsaaudio.ALSAAudioError:
             if mute:
-                current = self.mixer_volume_to_volume(self._mixer.getvolume()[0])
-                if current > 0:
-                    self._pre_mute_volume = current
+                if not self._muted:
+                    current = self.mixer_volume_to_volume(self._mixer.getvolume()[0])
+                    if current > 0:
+                        self._pre_mute_volume = current
                 self._mixer.setvolume(0)
                 return True
+            if not self._muted:
+                return False
             restore = self._pre_mute_volume if self._pre_mute_volume > 0 else 50
             self._mixer.setvolume(self.volume_to_mixer_volume(restore))
             self._volume = restore
@@ -165,6 +168,9 @@ class MixerExtension(Actor):
 
         async def set_volume(volume: int):
             self._volume = volume
+            if volume > 0:
+                self._pre_mute_volume = volume
+                self._muted = False
             if self._mixer is None:
                 if await self._active_tidal_source():
                     await self._core.request("tidal.set_volume", volume=volume)
@@ -185,7 +191,7 @@ class MixerExtension(Actor):
                 volume=self._volume,
             )
 
-        asyncio.create_task(set_volume(volume))
+        await set_volume(volume)
         self._volume_event_task = asyncio.create_task(
             delayed_volume_event(self._volume)
         )

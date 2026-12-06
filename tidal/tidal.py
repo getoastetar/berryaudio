@@ -535,24 +535,33 @@ class TidalExtension(SourceActor):
         mute = bool(vol.get("mute", False))
         vol_pct = max(0, min(100, round(level * 100)))
 
+        prev_vol = self._software_volume
+        prev_mute = self._software_mute
         self._software_volume = vol_pct
         self._software_mute = mute
-        self._suppress_outbound_vol_until = time.monotonic() + 0.8
+        self._suppress_outbound_vol_until = time.monotonic() + 1.2
 
         if self._has_hw_mixer:
-            await self._core.request("mixer.set_volume", volume=vol_pct)
-            await self._core.request("mixer.set_mute", mute=mute)
+            current_mute = bool(await self._core.request("mixer.get_mute"))
+            if not mute:
+                current_vol = await self._core.request("mixer.get_volume")
+                if current_vol != vol_pct:
+                    await self._core.request("mixer.set_volume", volume=vol_pct)
+            if current_mute != mute:
+                await self._core.request("mixer.set_mute", mute=mute)
         else:
-            self._core.send(
-                target=["web", "display"],
-                event="volume_changed",
-                volume=vol_pct,
-            )
-            self._core.send(
-                target=["web", "display"],
-                event="mixer_mute",
-                mute=mute,
-            )
+            if vol_pct != prev_vol:
+                self._core.send(
+                    target=["web", "display"],
+                    event="volume_changed",
+                    volume=vol_pct,
+                )
+            if mute != prev_mute:
+                self._core.send(
+                    target=["web", "display"],
+                    event="mixer_mute",
+                    mute=mute,
+                )
 
     async def _reset_meta(self) -> None:
         self._last_media_info = None
